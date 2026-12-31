@@ -1,64 +1,103 @@
 # Secure FastAPI DevSecOps CI/CD Pipeline
 
-A portfolio-ready **Application Security & DevSecOps** project demonstrating automated security testing for a **Python FastAPI** REST API using **GitHub Actions**.
+[![DevSecOps Security Pipeline](https://github.com/shashikanthshadow/secure-fastapi-devsecops-pipeline/actions/workflows/security.yml/badge.svg)](https://github.com/shashikanthshadow/secure-fastapi-devsecops-pipeline/actions/workflows/security.yml)
+![Python](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)
+![FastAPI](https://img.shields.io/badge/FastAPI-0.115-009688?logo=fastapi&logoColor=white)
+![Docker](https://img.shields.io/badge/Docker-Non--Root-2496ED?logo=docker&logoColor=white)
+![OWASP](https://img.shields.io/badge/OWASP-API%20Top%2010-000000?logo=owasp&logoColor=white)
 
-The repository includes two side-by-side variants:
-- **`vulnerable/`** — Intentionally flawed endpoints (educational demo only) to prove scanners detect real issues.
-- **`secure/`** — Remediated production-style patterns that pass the enforced SAST gate.
+An end-to-end **Application Security & DevSecOps** reference implementation demonstrating automated shift-left security testing for a **Python FastAPI** REST API using **GitHub Actions**.
+
+This repository ships two side-by-side variants:
+- **`vulnerable/`** — Intentionally flawed endpoints (educational demo only) used to validate that security tooling detects real weaknesses.
+- **`secure/`** — Remediated implementation with defensive coding patterns that pass the enforced CI/CD SAST gate.
 
 ---
 
-## Pipeline Architecture
+## Architecture
 
 ```mermaid
 flowchart LR
-    A[Git Push / PR] --> B[Gitleaks<br/>Secrets Scan]
+    A[Push / Pull Request] --> B[Gitleaks<br/>Secrets Scan]
     A --> C[Semgrep<br/>SAST Code Scan]
-    A --> D[Trivy<br/>SCA + Docker CVE Scan]
-    D --> E[FastAPI Container<br/>/openapi.json]
+    A --> D[Trivy<br/>SCA + Container CVE]
+    A --> E[FastAPI Container<br/>/openapi.json]
     E --> F[OWASP ZAP<br/>DAST API Scan]
 ```
 
-| Stage | Tool | What It Checks |
-|---|---|---|
-| **Secrets** | **Gitleaks** | Hardcoded API keys, tokens, credentials in code and git history |
-| **SAST** | **Semgrep** | Insecure Python/FastAPI patterns (SQLi, path traversal, CORS, etc.) |
-| **SCA & Container** | **Trivy** | Vulnerable dependencies (`requirements.txt`) & Docker base image CVEs |
-| **DAST (API)** | **OWASP ZAP API Scan** | Dynamic checks driven directly by FastAPI's auto-generated `/openapi.json` |
+### Security Stages & Gate Policy
+
+| Stage | Tool | Scope | Policy | Rationale |
+|---|---|---|---|---|
+| **Secrets** | **Gitleaks** | Repository & Git commit history | Audit (`continue-on-error: true`) | Flags accidental hardcoded credentials without exposing secrets in logs. |
+| **SAST** | **Semgrep** (`p/python`, `p/fastapi`) | `vulnerable/` & `secure/` | Audit on `vulnerable/`, **Blocking gate (`--error`) on `secure/`** | High-confidence code checks block regressions before merge. |
+| **SCA & Container** | **Trivy** (`aquasec/trivy:latest`) | `requirements.txt` & Docker image | Audit (`--exit-code 0`, `HIGH`/`CRITICAL`) | Tracks dependency and base-image CVEs without blocking on unpatched upstream packages. |
+| **DAST (API)** | **OWASP ZAP API Scan** | Live container via `/openapi.json` | Audit (`continue-on-error: true`) | Tests live HTTP behavior, headers, and API routes dynamically without relying on HTML crawling. |
 
 ---
 
-## Findings → Remediation Summary
+## Security Findings & Remediation Matrix
 
-| # | Vulnerability | Where It Appears (`vulnerable/main.py`) | Detected By | Remediation (`secure/main.py`) |
-|---|---|---|---|---|
-| 1 | **Overly Permissive CORS** | `allow_origins=["*"]` with `allow_credentials=True` | Semgrep / Review | Explicit `ALLOWED_ORIGINS` allowlist loaded from environment |
-| 2 | **Hardcoded Secret** | `INTERNAL_API_KEY = "demo-hardcoded..."` | Gitleaks / Semgrep | Secrets loaded from environment variables (`os.getenv`) |
-| 3 | **SQL Injection** | f-string query in `/notes/search` | Semgrep | Parameterized SQL query (`?` placeholders) scoped to `current_user` |
-| 4 | **IDOR / BOLA** | `/notes/{note_id}` returns any user's note without auth | Manual / API Auth Test | Bearer auth dependency + strict ownership check (`403 Forbidden`) |
-| 5 | **Path Traversal** | `os.path.join(FILES_DIR, name)` without containment | Semgrep / Review | `Path(name).name` + `.resolve()` + `is_relative_to(FILES_DIR)` |
+| # | Vulnerability | OWASP / CWE | Vulnerable Pattern (`vulnerable/main.py`) | Remediation (`secure/main.py`) | Detection |
+|---|---|---|---|---|---|
+| 1 | **Overly Permissive CORS** | A05:2021 / CWE-942 | `allow_origins=["*"]` with `allow_credentials=True` | Explicit `ALLOWED_ORIGINS` allowlist via environment variable | Semgrep / Review |
+| 2 | **Hardcoded Secret** | A07:2021 / CWE-798 | `INTERNAL_API_KEY = "demo-hardcoded..."` | Secrets loaded from environment variables (`os.getenv`) | Gitleaks / Semgrep |
+| 3 | **SQL Injection** | A03:2021 / CWE-89 | f-string interpolation in `/notes/search` | Parameterized SQL query (`?` placeholders) scoped to `current_user` | Semgrep |
+| 4 | **IDOR / BOLA** | API1:2023 / CWE-639 | `/notes/{note_id}` serves any note with no auth | Bearer auth dependency + strict ownership check (`403 Forbidden`) | Manual / Auth Test |
+| 5 | **Path Traversal** | A01:2021 / CWE-22 | `os.path.join(FILES_DIR, name)` with no containment | `Path(name).name` + `.resolve()` + `is_relative_to(FILES_DIR)` | Semgrep / Review |
 
-Additional container hardening in `Dockerfile`: runs as non-root user (`appuser`) on `python:3.12-slim`.
+### Container & Pipeline Hardening
+- **Minimal Base Image:** `python:3.12-slim` reduces OS package attack surface.
+- **Non-Root Execution:** Container creates and runs as dedicated user `appuser`.
+- **Least-Privilege CI Token:** Workflow declares `permissions: contents: read, security-events: write`.
+- **Parameterized Builds:** Supports `--build-arg APP_VARIANT=secure|vulnerable`.
+
+---
+
+## Repository Structure
+
+```text
+secure-fastapi-devsecops-pipeline/
+├── .github/
+│   └── workflows/
+│       └── security.yml      # Gitleaks, Semgrep, Trivy, OWASP ZAP API Scan
+├── secure/
+│   └── main.py               # Remediated FastAPI service
+├── vulnerable/
+│   └── main.py               # Intentionally vulnerable demo API
+├── Dockerfile                # Hardened non-root multi-variant image
+├── requirements.txt          # Pinned Python dependencies
+├── .gitignore
+└── README.md
+```
 
 ---
 
 ## Running Locally
 
+### Python (Virtual Environment)
+
 ```bash
-# Install dependencies
 pip install -r requirements.txt
 
-# Run the secure API (set demo tokens via env vars)
+# Linux / macOS
 export DEMO_ALICE_TOKEN="alice-local-demo-token"
 export DEMO_BOB_TOKEN="bob-local-demo-token"
 uvicorn secure.main:app --reload --port 8000
 ```
 
-Interactive OpenAPI docs are automatically available at:
-- Swagger UI: `http://localhost:8000/docs`
-- OpenAPI JSON: `http://localhost:8000/openapi.json`
+```powershell
+# Windows PowerShell
+$env:DEMO_ALICE_TOKEN="alice-local-demo-token"
+$env:DEMO_BOB_TOKEN="bob-local-demo-token"
+uvicorn secure.main:app --reload --port 8000
+```
 
-### Running with Docker
+Auto-generated OpenAPI endpoints:
+- Swagger UI: `http://localhost:8000/docs`
+- OpenAPI Spec: `http://localhost:8000/openapi.json`
+
+### Docker
 
 ```bash
 docker build --build-arg APP_VARIANT=secure -t secure-fastapi-demo .
@@ -67,4 +106,6 @@ docker run -p 8000:8000 -e DEMO_ALICE_TOKEN=alice-token secure-fastapi-demo
 
 ---
 
+## Disclaimer
 
+The `vulnerable/` module exists strictly for authorized security education and scanner validation. Do not deploy it to production or public networks.
