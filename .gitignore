@@ -1,0 +1,9 @@
+__pycache__/
+*.py[cod]
+*.db
+.env
+.venv/
+venv/
+report_*.html
+report_*.json
+zap_out/

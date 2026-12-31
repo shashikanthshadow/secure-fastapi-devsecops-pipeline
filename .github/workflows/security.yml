@@ -1,0 +1,102 @@
+name: DevSecOps Security Pipeline
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  security-events: write
+
+jobs:
+  # 1. Secrets Detection (Gitleaks)
+  gitleaks:
+    name: Secrets Scan (Gitleaks)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Run Gitleaks
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        continue-on-error: true
+
+  # 2. Static Application Security Testing (Semgrep SAST)
+  semgrep:
+    name: SAST (Semgrep)
+    runs-on: ubuntu-latest
+    container:
+      image: semgrep/semgrep
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Scan vulnerable/ (audit report, non-blocking)
+        run: semgrep scan --config p/python --config p/fastapi vulnerable/ || true
+
+      - name: Scan secure/ (enforced gate)
+        run: semgrep scan --config p/python --config p/fastapi --error secure/
+
+  # 3. Software Composition Analysis & Container Scan (Trivy)
+  trivy:
+    name: SCA & Container Scan (Trivy)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Scan Python dependencies (SCA)
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          severity: HIGH,CRITICAL
+          exit-code: "0"
+
+      - name: Build secure Docker image
+        run: docker build --build-arg APP_VARIANT=secure -t secure-fastapi-demo:ci .
+
+      - name: Scan Docker image for CVEs
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: secure-fastapi-demo:ci
+          format: table
+          severity: HIGH,CRITICAL
+          exit-code: "0"
+
+  # 4. Dynamic API Security Testing (OWASP ZAP API Scan via OpenAPI)
+  zap-api-scan:
+    name: DAST API Scan (OWASP ZAP)
+    runs-on: ubuntu-latest
+    needs: trivy
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build and start secure FastAPI container
+        run: |
+          docker build --build-arg APP_VARIANT=secure -t secure-fastapi-demo:zap .
+          docker run -d --name fastapi-zap -p 8000:8000 secure-fastapi-demo:zap
+          for i in $(seq 1 15); do
+            if curl -sf http://localhost:8000/health; then break; fi
+            sleep 1
+          done
+
+      - name: Run OWASP ZAP API Scan against /openapi.json
+        uses: zaproxy/action-api-scan@v0.10.0
+        with:
+          target: http://host.docker.internal:8000/openapi.json
+          format: openapi
+          cmd_options: -a
+        continue-on-error: true
+
+      - name: Stop container
+        if: always()
+        run: docker rm -f fastapi-zap || true
