@@ -67,10 +67,4 @@ docker run -p 8000:8000 -e DEMO_ALICE_TOKEN=alice-token secure-fastapi-demo
 
 ---
 
-## 30-Second Interview Summary
 
-> *"I built a FastAPI DevSecOps pipeline in GitHub Actions with side-by-side vulnerable and remediated API variants. Every push runs Gitleaks for secrets, Semgrep for SAST with an enforced gate on `secure/`, Trivy for dependency and container CVEs, and OWASP ZAP API Scan directly against FastAPI's `/openapi.json`. It demonstrates shift-left detection and concrete code-level fixes for SQLi, IDOR/BOLA, Path Traversal, weak CORS, and hardcoded secrets."*
-
----
-
-*Educational demo only. Do not deploy `vulnerable/` to any public network.*
